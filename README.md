@@ -13,7 +13,7 @@ HTMLのダッシュボード思想を取り入れ、Excelの一元管理では�
   ├── README.md              # 本設計書＆AI協働開発ルール・変更履歴
   └── lib/                   # オフライン用外部ライブラリ群
       ├── tailwind.js        # Tailwind Play CDN ローカル保存版
-      ├── alpine.min.js      # Alpine.js v3系
+      ├── Alpine.min.js      # Alpine.js v3系
       └── docx.iife.js       # docx.js v9.19.0 IIFE版（Wordバイナリ生成エンジン）
   ```
 - **データ永続化**: JSONファイルによる明示的なエクスポート・インポート（`localStorage` 非依存による他者共有の容易化・環境汚染防止）
