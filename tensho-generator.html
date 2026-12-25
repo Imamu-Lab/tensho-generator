@@ -1,0 +1,1202 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>添書ジェネレーター・補助ツール（公文様式・オフライン版）</title>
+    <!-- オフライン対応：libフォルダからの相対パス読み込み -->
+    <script src="lib/tailwind.js"></script>
+    <script defer src="lib/alpine.min.js"></script>
+    <script src="lib/docx.iife.js"></script>
+    <style>
+        .preview-font {
+            font-family: 'Yu Mincho', 'Hiragino Mincho ProN', 'MS PMincho', serif;
+            font-size: 12pt;
+            line-height: 1.8;
+            white-space: pre-wrap;
+        }
+    </style>
+</head>
+<body class="bg-gray-100 text-gray-850 min-h-screen flex flex-col" x-data="appData()">
+
+    <!-- ヘッダー / 操作バー（フルワイド） -->
+    <header class="bg-white shadow px-6 py-3 flex justify-between items-center w-full sticky top-0 z-10">
+        <h1 class="text-lg font-bold text-gray-700">添書ジェネレーター（公文様式対応）</h1>
+        <div class="space-x-3">
+            <button @click="exportJSON()" class="bg-gray-100 hover:bg-gray-200 border border-gray-300 px-3 py-1.5 rounded text-sm font-medium transition">設定をJSON保存</button>
+            <label class="bg-gray-100 hover:bg-gray-200 border border-gray-300 px-3 py-1.5 rounded text-sm font-medium cursor-pointer transition">
+                設定を読み込む
+                <input type="file" @change="importJSON($event)" class="hidden" accept=".json">
+            </label>
+        </div>
+    </header>
+
+    <!-- メインコンテンツ（フルワイド・2カラム） -->
+    <main class="w-full flex-1 p-6 grid grid-cols-1 lg:grid-cols-2 gap-6">
+        
+        <!-- 左カラム：エディタ -->
+        <div class="bg-white p-6 rounded-lg shadow-sm flex flex-col space-y-6">
+            <h2 class="text-md font-semibold border-b pb-2 text-gray-700">1. 入力・編集</h2>
+            
+            <!-- ① ヘッダー＆宛先連動エリア（操作順序：マスタ選択 -> 標題 -> 本文） -->
+            <div class="bg-slate-50 p-4 rounded-lg border border-slate-200 space-y-4">
+                
+                <!-- 【常時表示】文書番号・日付・宛先連動プルダウン選択 -->
+                <div class="space-y-3">
+                    <div class="flex justify-between items-center border-b border-slate-200 pb-2">
+                        <span class="text-xs font-bold text-slate-700 uppercase tracking-wider">文書ヘッダー選択・入力</span>
+                        <button @click="showConfig = !showConfig" class="text-xs text-blue-600 hover:text-blue-800 font-semibold flex items-center gap-1">
+                            <span x-text="showConfig ? '▲ マスタ編集・詳細設定を閉じる' : '▼ マスタ編集・詳細設定を開く'"></span>
+                        </button>
+                    </div>
+
+                    <!-- 文書番号 ＆ 日付 -->
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                            <label class="block text-xs text-gray-600 mb-1">文書番号（1行目・右寄せ）</label>
+                            <div class="flex items-center gap-1">
+                                <input type="text" x-model="header.docPrefix" class="w-20 border border-gray-300 rounded p-1 text-sm text-center">
+                                <input type="text" x-model="header.docNumber" placeholder="番号" class="w-full border border-gray-300 rounded p-1 text-sm text-center">
+                                <span class="text-sm">号</span>
+                            </div>
+                        </div>
+                        <div>
+                            <label class="block text-xs text-gray-600 mb-1">文書日付（2行目・右寄せ）</label>
+                            <div class="flex gap-1">
+                                <input type="text" x-model="header.docDate" placeholder="令和〇年〇月〇日" class="w-full border border-gray-300 rounded p-1 text-sm">
+                                <button @click="setTodayWareki()" class="bg-blue-50 text-blue-600 hover:bg-blue-100 border border-blue-200 px-2.5 py-1 rounded text-xs whitespace-nowrap font-semibold">今日</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 【常時表示】宛名・差出人の連動選択ブロック -->
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                        <!-- 宛名側 -->
+                        <div class="space-y-2">
+                            <div>
+                                <label class="block text-xs font-medium text-gray-700 mb-1">宛名（必須・3行目）</label>
+                                <div class="flex items-center gap-1">
+                                    <select x-model="headerLinkedSelected[headerLinkedTable.columns[0]]" @change="onHeaderLinkedChange(0)" class="w-full border border-gray-300 rounded p-1.5 text-sm bg-white font-medium">
+                                        <template x-for="opt in getFilteredHeaderOptions(0)">
+                                            <option :value="opt" x-text="opt"></option>
+                                        </template>
+                                    </select>
+                                    <span class="text-sm font-medium text-gray-500 whitespace-nowrap">様</span>
+                                </div>
+                            </div>
+                            <div>
+                                <label class="block text-xs text-gray-600 mb-1">宛名（任意・4行目 / 空欄なら自動で上詰め）</label>
+                                <div class="flex gap-1 items-center">
+                                    <span x-text="header.subRecipientPrefix" class="text-xs text-gray-400"></span>
+                                    <select x-model="headerLinkedSelected[headerLinkedTable.columns[1]]" @change="onHeaderLinkedChange(1)" class="w-full border border-gray-300 rounded p-1.5 text-sm bg-white">
+                                        <template x-for="opt in getFilteredHeaderOptions(1)">
+                                            <option :value="opt" x-text="opt === '' ? '（なし・上詰め）' : opt"></option>
+                                        </template>
+                                    </select>
+                                    <span x-text="header.subRecipientSuffix" class="text-xs text-gray-400"></span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 差出名側 -->
+                        <div class="space-y-2">
+                            <div>
+                                <label class="block text-xs font-medium text-gray-700 mb-1">差出名（必須・5行目）</label>
+                                <select x-model="headerLinkedSelected[headerLinkedTable.columns[2]]" @change="onHeaderLinkedChange(2)" class="w-full border border-gray-300 rounded p-1.5 text-sm bg-white">
+                                    <template x-for="opt in getFilteredHeaderOptions(2)">
+                                        <option :value="opt" x-text="opt"></option>
+                                    </template>
+                                </select>
+                            </div>
+                            <div>
+                                <label class="block text-xs text-gray-600 mb-1">差出名（任意・6行目 / 空欄なら自動で上詰め）</label>
+                                <select x-model="headerLinkedSelected[headerLinkedTable.columns[3]]" @change="onHeaderLinkedChange(3)" class="w-full border border-gray-300 rounded p-1.5 text-sm bg-white">
+                                    <template x-for="opt in getFilteredHeaderOptions(3)">
+                                        <option :value="opt" x-text="opt === '' ? '（なし・上詰め）' : opt"></option>
+                                    </template>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 【折りたたみエリア】ヘッダー詳細設定 ＆ 連動マスタテーブル編集 -->
+                <div x-show="showConfig" x-transition class="pt-3 border-t border-slate-200 space-y-4">
+                    <div class="bg-white p-3 rounded border border-slate-200 text-xs">
+                        <span class="font-semibold text-gray-700 block mb-1">4行目（宛名任意）の前後文字列設定</span>
+                        <div class="flex gap-2 items-center">
+                            前文字列: <input type="text" x-model="header.subRecipientPrefix" placeholder="例: 学長 " class="border rounded p-1 w-24">
+                            後文字列: <input type="text" x-model="header.subRecipientSuffix" placeholder="例:  殿" class="border rounded p-1 w-24">
+                        </div>
+                    </div>
+
+                    <div class="space-y-2">
+                        <div class="flex justify-between items-center">
+                            <span class="text-xs font-bold text-slate-700">ヘッダー＆宛先連動マスタ編集</span>
+                            <div class="space-x-1">
+                                <button @click="addHeaderLinkedColumn()" class="bg-white hover:bg-gray-50 border px-2 py-0.5 rounded text-xs font-semibold">+ 列追加（本文連動用）</button>
+                                <button @click="addHeaderLinkedRow()" class="bg-slate-700 hover:bg-slate-800 text-white px-2 py-0.5 rounded text-xs font-semibold">+ 行追加</button>
+                            </div>
+                        </div>
+                        <p class="text-xs text-gray-500">1〜4列目はヘッダー固定項目。2列目や4列目を空欄にすると、プレビューでは自動的にスキップされ上詰めになります。</p>
+                        <div class="overflow-x-auto max-h-48 border border-slate-300 rounded bg-white">
+                            <table class="w-full border-collapse text-xs">
+                                <thead>
+                                    <tr class="bg-slate-100 text-slate-800 border-b border-slate-300">
+                                        <template x-for="(col, cIdx) in headerLinkedTable.columns" :key="cIdx">
+                                            <th class="p-1 border-r border-slate-300 min-w-[110px]">
+                                                <input type="text" x-model="headerLinkedTable.columns[cIdx]" class="w-full p-1 bg-white border border-slate-300 rounded text-xs font-bold text-center">
+                                            </th>
+                                        </template>
+                                        <th class="p-1 w-8 text-center">操作</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <template x-for="(row, rIdx) in headerLinkedTable.rows" :key="rIdx">
+                                        <tr class="border-b border-slate-200">
+                                            <template x-for="(cell, cIdx) in row" :key="cIdx">
+                                                <td class="border-r border-slate-300 p-1">
+                                                    <input type="text" x-model="headerLinkedTable.rows[rIdx][cIdx]" class="w-full p-1 bg-white border border-gray-300 rounded text-xs">
+                                                </td>
+                                            </template>
+                                            <td class="p-1 text-center bg-slate-50">
+                                                <button @click="removeHeaderLinkedRow(rIdx)" class="text-red-500 font-bold text-xs">×</button>
+                                            </td>
+                                        </tr>
+                                    </template>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- ② 標題入力エリア（左寄せ・両側3字インデント・太字解除） -->
+            <div>
+                <label class="block text-sm font-semibold text-gray-700 mb-1">標題（左寄せ・両側3文字インデント）</label>
+                <textarea x-model="header.title" rows="2" placeholder="標題を入力してください（複数行になっても左寄せ・両側インデントが維持されます）" class="w-full border border-gray-300 rounded p-2 text-sm focus:ring-1 focus:ring-blue-500"></textarea>
+            </div>
+
+            <!-- ③ 本文（標題と「記」の間） -->
+            <div class="flex flex-col flex-1 space-y-1">
+                <div class="flex justify-between items-center">
+                    <label class="text-sm font-medium text-gray-700">本文エリア（標題と「記」の間）</label>
+                    <div class="flex flex-wrap gap-1 items-center">
+                        <button @click="wrapTag('center', 'bodyTextArea')" class="bg-gray-50 hover:bg-gray-100 px-2 py-0.5 text-xs rounded border">[中央寄せ]</button>
+                        <button @click="wrapTag('right', 'bodyTextArea')" class="bg-gray-50 hover:bg-gray-100 px-2 py-0.5 text-xs rounded border">[右寄せ]</button>
+                        <button @click="wrapTag('indent-both', 'bodyTextArea')" class="bg-gray-50 hover:bg-gray-100 px-2 py-0.5 text-xs rounded border">[左右インデント]</button>
+                        <button @click="unwrapTag('bodyTextArea')" class="bg-red-50 text-red-600 hover:bg-red-100 px-2 py-0.5 text-xs rounded border border-red-200 font-semibold">[書式解除]</button>
+                    </div>
+                </div>
+                <!-- クイック挿入チップ -->
+                <div class="p-1.5 bg-gray-50 rounded border border-gray-200 flex flex-wrap gap-1.5 items-center">
+                    <span class="text-xs text-gray-500 font-semibold">タグ挿入:</span>
+                    <template x-for="(col, cIdx) in headerLinkedTable.columns" :key="col">
+                        <button x-show="cIdx >= 4 && col" @click="insertTag('{{' + col + '}}', 'bodyTextArea')" class="bg-indigo-50 text-indigo-700 hover:bg-indigo-100 px-2 py-0.5 text-xs rounded border border-indigo-200 font-mono font-semibold" x-text="'+ {{' + col + '}}'"></button>
+                    </template>
+                    <template x-for="col in generalLinkedTable.columns" :key="col">
+                        <button x-show="col" @click="insertTag('{{' + col + '}}', 'bodyTextArea')" class="bg-purple-50 text-purple-700 hover:bg-purple-100 px-2 py-0.5 text-xs rounded border border-purple-200 font-mono" x-text="'+ {{' + col + '}}'"></button>
+                    </template>
+                    <template x-for="field in fields" :key="field.name">
+                        <button x-show="field.name" @click="insertTag('{{' + field.name + '}}', 'bodyTextArea')" class="bg-emerald-50 text-emerald-700 hover:bg-emerald-100 px-2 py-0.5 text-xs rounded border border-emerald-200 font-mono" x-text="'+ {{' + field.name + '}}'"></button>
+                    </template>
+                </div>
+                <textarea x-model="bodyText" id="bodyTextArea" rows="6" class="w-full border border-gray-300 rounded p-3 text-sm font-mono focus:ring-1 focus:ring-blue-500 resize-y"></textarea>
+            </div>
+
+            <!-- ④ 「記」の案内 -->
+            <div class="p-1.5 bg-amber-50/70 border border-amber-200 rounded text-xs text-amber-800 text-center font-semibold">
+                ↓↓ 下記エリアの前に「記（中央揃え）」が自動で挿入されます ↓↓
+            </div>
+
+            <!-- ⑤ 自由入力エリア2（「記」の下） -->
+            <div class="flex flex-col flex-1 space-y-1">
+                <div class="flex justify-between items-center">
+                    <label class="text-sm font-medium text-gray-700">記の下エリア（同封物・詳細・表など）</label>
+                    <div class="flex flex-wrap gap-1 items-center">
+                        <button @click="insertTag('{{TABLE}}', 'afterKiTextArea')" class="bg-blue-50 text-blue-600 hover:bg-blue-100 px-2 py-0.5 text-xs rounded border border-blue-200 font-mono font-semibold">+ {{TABLE}}</button>
+                        <button @click="wrapTag('center', 'afterKiTextArea')" class="bg-gray-50 hover:bg-gray-100 px-2 py-0.5 text-xs rounded border">[中央寄せ]</button>
+                        <button @click="wrapTag('right', 'afterKiTextArea')" class="bg-gray-50 hover:bg-gray-100 px-2 py-0.5 text-xs rounded border">[右寄せ]</button>
+                        <button @click="wrapTag('indent-both', 'afterKiTextArea')" class="bg-gray-50 hover:bg-gray-100 px-2 py-0.5 text-xs rounded border">[左右インデント]</button>
+                        <button @click="unwrapTag('afterKiTextArea')" class="bg-red-50 text-red-600 hover:bg-red-100 px-2 py-0.5 text-xs rounded border border-red-200 font-semibold">[書式解除]</button>
+                    </div>
+                </div>
+                <textarea x-model="afterKiText" id="afterKiTextArea" rows="6" class="w-full border border-gray-300 rounded p-3 text-sm font-mono focus:ring-1 focus:ring-blue-500 resize-y"></textarea>
+            </div>
+
+            <!-- ⑥ 汎用連動テーブル（ヘッダー非連動・本文用） -->
+            <div class="space-y-3 border-t pt-4">
+                <div class="flex justify-between items-center">
+                    <label class="text-sm font-semibold text-purple-900">本文専用 汎用連動テーブル（ヘッダー非連動）</label>
+                    <div class="space-x-1">
+                        <button @click="addGeneralColumn()" class="bg-purple-50 text-purple-700 border border-purple-200 px-2 py-0.5 rounded text-xs font-semibold">+ 列追加</button>
+                        <button @click="addGeneralRow()" class="bg-purple-700 text-white px-2 py-0.5 rounded text-xs font-semibold">+ 行追加</button>
+                    </div>
+                </div>
+                <div class="overflow-x-auto max-h-36 border border-purple-200 rounded">
+                    <table class="w-full border-collapse text-xs">
+                        <thead>
+                            <tr class="bg-purple-100 text-purple-900 border-b border-purple-200">
+                                <template x-for="(col, cIdx) in generalLinkedTable.columns" :key="cIdx">
+                                    <th class="p-1 border-r border-purple-200 min-w-[100px]">
+                                        <input type="text" x-model="generalLinkedTable.columns[cIdx]" class="w-full p-1 bg-white border border-purple-300 rounded text-xs font-bold text-center">
+                                    </th>
+                                </template>
+                                <th class="p-1 w-8 text-center">操作</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <template x-for="(row, rIdx) in generalLinkedTable.rows" :key="rIdx">
+                                <tr class="border-b border-purple-100">
+                                    <template x-for="(cell, cIdx) in row" :key="cIdx">
+                                        <td class="border-r border-purple-200 p-1">
+                                            <input type="text" x-model="generalLinkedTable.rows[rIdx][cIdx]" class="w-full p-1 bg-white border border-gray-300 rounded text-xs">
+                                        </td>
+                                    </template>
+                                    <td class="p-1 text-center bg-purple-50">
+                                        <button @click="removeGeneralRow(rIdx)" class="text-red-500 font-bold text-xs">×</button>
+                                    </td>
+                                </tr>
+                            </template>
+                        </tbody>
+                    </table>
+                </div>
+                <div class="p-2.5 bg-purple-50/50 rounded border border-purple-200 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <template x-for="(col, cIdx) in generalLinkedTable.columns" :key="col">
+                        <div x-show="col">
+                            <label class="block text-xs text-gray-600 mb-0.5" x-text="col"></label>
+                            <select x-model="generalLinkedSelected[col]" @change="onGeneralLinkedChange(cIdx)" class="w-full border border-purple-300 rounded p-1 text-xs bg-white">
+                                <template x-for="opt in getFilteredGeneralOptions(cIdx)">
+                                    <option :value="opt" x-text="opt"></option>
+                                </template>
+                            </select>
+                        </div>
+                    </template>
+                </div>
+            </div>
+
+            <!-- ⑦ 単発フィールド一覧 -->
+            <div class="space-y-3 border-t pt-4">
+                <div class="flex justify-between items-center">
+                    <label class="text-sm font-medium text-gray-700">単発フィールド一覧</label>
+                    <button @click="addField()" class="bg-gray-100 hover:bg-gray-200 border px-2 py-0.5 rounded text-xs font-semibold">+ フィールド追加</button>
+                </div>
+                <div class="space-y-2 max-h-36 overflow-y-auto pr-1">
+                    <template x-for="(field, index) in fields" :key="index">
+                        <div class="flex gap-2 items-center bg-gray-50 p-1.5 rounded border border-gray-200">
+                            <input type="text" x-model="field.name" placeholder="キー名" class="border border-gray-300 rounded p-1 text-xs w-1/3">
+                            <input type="text" x-model="field.options" placeholder="選択肢 (カンマ区切り)" class="border border-gray-300 rounded p-1 text-xs w-full">
+                            <button @click="removeField(index)" class="text-red-500 hover:text-red-700 font-bold px-1.5">×</button>
+                        </div>
+                    </template>
+                </div>
+                <div class="p-2.5 bg-blue-50/50 rounded border border-blue-100 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <template x-for="field in fields" :key="field.name">
+                        <div x-show="field.name">
+                            <label class="block text-xs text-gray-600 mb-0.5" x-text="field.name"></label>
+                            <select x-model="selectedValues[field.name]" class="w-full border border-gray-300 rounded p-1 text-xs bg-white">
+                                <template x-for="opt in getOptions(field.options)">
+                                    <option :value="opt" x-text="opt"></option>
+                                </template>
+                            </select>
+                        </div>
+                    </template>
+                </div>
+            </div>
+
+            <!-- ⑧ 文書内埋め込み表 ({{TABLE}}) -->
+            <div class="space-y-3 border-t pt-4">
+                <div class="flex justify-between items-center">
+                    <label class="text-sm font-medium text-gray-700">文書内埋め込み表 ({{TABLE}})</label>
+                    <div class="space-x-1">
+                        <button @click="addColumn()" class="bg-gray-100 hover:bg-gray-200 border px-2 py-0.5 rounded text-xs">列追加</button>
+                        <button @click="addRow()" class="bg-blue-50 text-blue-600 hover:bg-blue-100 border border-blue-200 px-2 py-0.5 rounded text-xs font-semibold">+ 行追加</button>
+                    </div>
+                </div>
+                <div class="overflow-x-auto max-h-36 border border-gray-200 rounded">
+                    <table class="w-full border-collapse text-xs">
+                        <template x-for="(row, rIndex) in tableRows" :key="rIndex">
+                            <tr class="border-b border-gray-200">
+                                <template x-for="(cell, cIndex) in row" :key="cIndex">
+                                    <td class="border-r border-gray-200 p-1">
+                                        <input type="text" x-model="tableRows[rIndex][cIndex]" class="w-full p-1 border-0 focus:ring-0 text-xs bg-transparent">
+                                    </td>
+                                </template>
+                                <td class="p-1 text-center w-8 bg-gray-50">
+                                    <button @click="removeRow(rIndex)" class="text-red-500 font-bold text-xs">×</button>
+                                </td>
+                            </tr>
+                        </template>
+                    </table>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- 右カラム：リアルタイムプレビュー ＆ 出力操作 -->
+        <div class="bg-white p-6 rounded-lg shadow-sm flex flex-col h-fit sticky top-20 space-y-4">
+            <div class="flex flex-wrap justify-between items-center border-b pb-3 gap-2">
+                <h2 class="text-md font-semibold text-gray-700">2. プレビュー ＆ 出力</h2>
+                
+                <div class="flex flex-wrap items-center gap-2">
+                    <!-- 改行記号（↵）の表示切り替え（デフォルトON） -->
+                    <label class="flex items-center gap-1 bg-gray-50 px-2 py-1 rounded border border-gray-300 text-xs cursor-pointer select-none">
+                        <input type="checkbox" x-model="showLineBreaks" class="rounded text-blue-600">
+                        <span class="text-gray-700">改行(↵)表示</span>
+                    </label>
+
+                    <!-- Word出力フォントサイズ切り替え -->
+                    <div class="flex items-center gap-1 bg-gray-50 px-2 py-1 rounded border border-gray-300 text-xs">
+                        <span class="text-gray-500">文字サイズ:</span>
+                        <select x-model="wordFontSize" class="bg-transparent font-medium focus:outline-none">
+                            <option value="12">12pt (標準)</option>
+                            <option value="10.5">10.5pt</option>
+                        </select>
+                    </div>
+
+                    <!-- 【新機能】Word文書直接ダウンロードボタン -->
+                    <button @click="downloadWordDocx()" class="bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-1.5 rounded text-xs font-semibold shadow-sm transition flex items-center gap-1">
+                        <span>Word保存 (.docx)</span>
+                    </button>
+
+                    <!-- クリップボードコピーボタン -->
+                    <button @click="copyToWord()" class="bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded text-xs font-semibold shadow-sm transition">
+                        Word用コピー
+                    </button>
+                </div>
+            </div>
+
+            <!-- プレビュー表示エリア（明朝体・12pt・公文形式） -->
+            <div id="previewArea" class="border border-gray-200 p-8 rounded bg-white min-h-[600px] preview-font space-y-1 shadow-inner">
+                <div x-html="renderedHtml"></div>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- 最下部フッター（クレジット表記） -->
+    <footer class="mt-auto py-4 border-t border-gray-200 bg-white text-center">
+        <p class="text-xs text-gray-400 tracking-wider">
+            公文・添書ジェネレーター Ver_1.1.0 | Created by Imamu-Lab
+        </p>
+    </footer>
+
+    <!-- ロジック部分 (Alpine.js) -->
+    <script>
+        function appData() {
+            return {
+                showConfig: false,
+                showLineBreaks: true, // プレビュー改行表示（デフォルトON）
+                wordFontSize: "12", // Word出力基本文字サイズ ("12" or "10.5")
+
+                header: {
+                    docPrefix: '教学第',
+                    docNumber: '101',
+                    docDate: '令和8年12月25日',
+                    subRecipientPrefix: '',
+                    subRecipientSuffix: ' 殿',
+                    title: '令和8年度事業計画の提出について（依頼）'
+                },
+
+                headerLinkedTable: {
+                    columns: ['宛名必須', '宛名任意', '差出名必須', '差出名任意', '本文呼称'],
+                    rows: [
+                        ['〇〇大学', '学長 山田 太郎', '文部科学省 高等教育局', '高等教育企画課長', '貴学'],
+                        ['〇〇大学', '', '文部科学省 高等教育局', '', '貴学'],
+                        ['△△短期大学', '学長 佐藤 花子', '文部科学省 高等教育局', '高等教育企画課長', '貴校']
+                    ]
+                },
+                headerLinkedSelected: {
+                    '宛名必須': '〇〇大学',
+                    '宛名任意': '学長 山田 太郎',
+                    '差出名必須': '文部科学省 高等教育局',
+                    '差出名任意': '高等教育企画課長',
+                    '本文呼称': '貴学'
+                },
+
+                generalLinkedTable: {
+                    columns: ['区分', '提出書類'],
+                    rows: [
+                        ['通常申請', '様式第1号および添付書類一式'],
+                        ['特例申請', '様式第2号、理由書、計画書']
+                    ]
+                },
+                generalLinkedSelected: {
+                    '区分': '通常申請',
+                    '提出書類': '様式第1号および添付書類一式'
+                },
+
+                bodyText: "拝啓\n\n平素は格別のご高配を賜り、厚く御礼申し上げます。\nさて、標記の件につきまして、{{本文呼称}}におかれましては関係書類をご査収の上、よろしくお取り計らいくださいますようお願い申し上げます。\n\n敬具",
+
+                afterKiText: "1. 区分および提出物\n   {{区分}}（提出物：{{提出書類}}）\n\n2. 提出期日\n   令和9年1月31日（必着）\n\n{{TABLE}}\n\n[right]以上[/right]",
+
+                fields: [
+                    { name: '担当者', options: '総務課 山田, 企画課 佐藤' }
+                ],
+                selectedValues: {
+                    '担当者': '総務課 山田'
+                },
+
+                tableRows: [
+                    ['文書名', '部数', '備考'],
+                    ['事業計画書本編', '1部', '特になし'],
+                    ['添付資料一式', '2部', '要保管']
+                ],
+
+                init() {
+                    this.updateHeaderLinkedDefaults(0);
+                    this.updateGeneralLinkedDefaults(0);
+                },
+
+                setTodayWareki() {
+                    const today = new Date();
+                    const formatter = new Intl.DateTimeFormat('ja-JP-u-ca-japanese', {
+                        era: 'long',
+                        year: 'numeric',
+                        month: 'long',
+                        day: 'numeric'
+                    });
+                    let wareki = formatter.format(today);
+                    // 公用文ルール：1桁の数字のみ全角に変換（2桁以上の数字は半角のまま維持）
+                    wareki = wareki.replace(/(^|\D)(\d)(?=\D|$)/g, (match, prefix, digit) => {
+                        const fullDigit = String.fromCharCode(digit.charCodeAt(0) + 0xFEE0);
+                        return prefix + fullDigit;
+                    });
+                    this.header.docDate = wareki;
+                },
+
+                // 文字列の見た目上の横幅を全角換算で計算（全角=1.0, 半角=0.5）
+                // applyAutoSpaceCorrection=true の場合、Wordの和字・半角英数字間の自動アキ（autoSpaceDN等）を補正加算する
+                getVisualWidth(str, applyAutoSpaceCorrection = false) {
+                    if (!str) return 0;
+                    let width = 0;
+                    for (let i = 0; i < str.length; i++) {
+                        const code = str.charCodeAt(i);
+                        if ((code >= 0x00 && code <= 0x7e) || (code >= 0xff61 && code <= 0xff9f)) {
+                            width += 0.5;
+                        } else {
+                            width += 1.0;
+                        }
+                    }
+                    if (applyAutoSpaceCorrection) {
+                        const isHalfAlnum = (ch) => /[0-9A-Za-z]/.test(ch);
+                        const isFullAsian = (ch) => !/[\x00-\x7f\uff61-\uff9f\s、。・「」『』（）\(\)\[\]　]/.test(ch);
+                        for (let i = 0; i < str.length - 1; i++) {
+                            const curr = str[i];
+                            const next = str[i + 1];
+                            if ((isFullAsian(curr) && isHalfAlnum(next)) || (isHalfAlnum(curr) && isFullAsian(next))) {
+                                width += 0.25;
+                            }
+                        }
+                    }
+                    return width;
+                },
+
+                getOptions(optionStr) {
+                    if (!optionStr) return [];
+                    return optionStr.split(',').map(s => s.trim()).filter(s => s.length > 0);
+                },
+
+                getFilteredHeaderOptions(colIndex) {
+                    const cols = this.headerLinkedTable.columns;
+                    const rows = this.headerLinkedTable.rows;
+                    if (!cols[colIndex]) return [];
+
+                    if (colIndex === 0) {
+                        return [...new Set(rows.map(r => r[colIndex]))].filter(v => v !== undefined && v !== '');
+                    }
+
+                    const matchedRows = rows.filter(row => {
+                        for (let i = 0; i < colIndex; i++) {
+                            const parentCol = cols[i];
+                            const selectedVal = this.headerLinkedSelected[parentCol];
+                            if (selectedVal && row[i] !== selectedVal) return false;
+                        }
+                        return true;
+                    });
+
+                    return [...new Set(matchedRows.map(r => r[colIndex]))].filter(v => v !== undefined);
+                },
+
+                onHeaderLinkedChange(changedColIndex) {
+                    this.updateHeaderLinkedDefaults(changedColIndex + 1);
+                },
+
+                updateHeaderLinkedDefaults(startIndex, preserveExisting = false) {
+                    const cols = this.headerLinkedTable.columns;
+                    for (let i = startIndex; i < cols.length; i++) {
+                        const colName = cols[i];
+                        const options = this.getFilteredHeaderOptions(i);
+                        const current = this.headerLinkedSelected[colName];
+                        if (preserveExisting && current !== undefined && options.includes(current)) {
+                            continue;
+                        }
+                        this.headerLinkedSelected[colName] = options.length > 0 ? options[0] : '';
+                    }
+                },
+
+                getFilteredGeneralOptions(colIndex) {
+                    const cols = this.generalLinkedTable.columns;
+                    const rows = this.generalLinkedTable.rows;
+                    if (!cols[colIndex]) return [];
+
+                    if (colIndex === 0) {
+                        return [...new Set(rows.map(r => r[colIndex]))].filter(v => v !== undefined && v !== '');
+                    }
+
+                    const matchedRows = rows.filter(row => {
+                        for (let i = 0; i < colIndex; i++) {
+                            const parentCol = cols[i];
+                            const selectedVal = this.generalLinkedSelected[parentCol];
+                            if (selectedVal && row[i] !== selectedVal) return false;
+                        }
+                        return true;
+                    });
+
+                    return [...new Set(matchedRows.map(r => r[colIndex]))].filter(v => v !== undefined && v !== '');
+                },
+
+                onGeneralLinkedChange(changedColIndex) {
+                    this.updateGeneralLinkedDefaults(changedColIndex + 1);
+                },
+
+                updateGeneralLinkedDefaults(startIndex, preserveExisting = false) {
+                    const cols = this.generalLinkedTable.columns;
+                    for (let i = startIndex; i < cols.length; i++) {
+                        const colName = cols[i];
+                        const options = this.getFilteredGeneralOptions(i);
+                        const current = this.generalLinkedSelected[colName];
+                        if (preserveExisting && current !== undefined && options.includes(current)) {
+                            continue;
+                        }
+                        this.generalLinkedSelected[colName] = options.length > 0 ? options[0] : '';
+                    }
+                },
+
+// プレビュー表示用HTML（チェックボックスに連動して改行記号↵を表示）
+                get renderedHtml() {
+                    return this.buildHtmlContent(this.showLineBreaks);
+                },
+
+                // HTML構築の共通メソッド（withBreaks=false の場合はコピー用のクリーンなHTMLを生成）
+                buildHtmlContent(withBreaks) {
+                    const mark = withBreaks ? '<span class="text-gray-300 select-none text-xs ml-0.5">↵</span>' : '';
+                    const emptyLine = `<p style="margin: 0; line-height: 1.8;">${mark}<br></p>`;
+
+                    let html = '';
+
+                    // 1行目: 文書番号（日付の幅に合わせて自動均等割り付け）
+                    const docNum = `${this.header.docPrefix}${this.header.docNumber}号`;
+                    const wNum = this.getVisualWidth(docNum);
+                    const wDate = this.getVisualWidth(this.header.docDate);
+                    const docNumInner = (wNum > 0 && wDate > 0 && wNum < wDate)
+                        ? `<span style="display: inline-block; width: ${wDate}em; text-align: justify; text-align-last: justify; vertical-align: bottom;">${docNum}</span>`
+                        : docNum;
+                    html += `<p style="margin: 0; line-height: 1.8; text-align: right; padding-right: 1em;">${docNumInner}${mark}</p>`;
+
+                    // 2行目: 文書日付
+                    html += `<p style="margin: 0; line-height: 1.8; text-align: right; padding-right: 1em;">${this.header.docDate}${mark}</p>`;
+
+                    // 日付と宛名の間に改行1つ
+                    html += emptyLine;
+
+                    // 3行目: 宛名必須（「 様」）
+                    const r1 = this.headerLinkedSelected[this.headerLinkedTable.columns[0]] || '';
+                    html += `<p style="margin: 0; line-height: 1.8; text-align: left; padding-left: 1em;">${r1}　様${mark}</p>`;
+
+                    // 4行目: 宛名任意（空欄時自動上詰め）
+                    const r2 = (this.headerLinkedSelected[this.headerLinkedTable.columns[1]] || '').trim();
+                    if (r2 !== '') {
+                        const fullR2 = `${this.header.subRecipientPrefix}${r2}${this.header.subRecipientSuffix}`;
+                        html += `<p style="margin: 0; line-height: 1.8; text-align: left; padding-left: 1em;">${fullR2}${mark}</p>`;
+                    }
+
+                    // 宛名と差出人の間に改行1つ
+                    html += emptyLine;
+
+                    // 5行目・6行目: 差出名必須・任意（両方ある場合は長い方の幅に合わせて短い方を均等割り付け）
+                    const s1 = this.headerLinkedSelected[this.headerLinkedTable.columns[2]] || '';
+                    const s2 = (this.headerLinkedSelected[this.headerLinkedTable.columns[3]] || '').trim();
+
+                    if (s2 !== '') {
+                        const wS1 = this.getVisualWidth(s1);
+                        const wS2 = this.getVisualWidth(s2);
+                        const maxS = Math.max(wS1, wS2);
+
+                        const s1Inner = (wS1 > 0 && wS1 < maxS)
+                            ? `<span style="display: inline-block; width: ${maxS}em; text-align: justify; text-align-last: justify; vertical-align: bottom;">${s1}</span>`
+                            : s1;
+                        const s2Inner = (wS2 > 0 && wS2 < maxS)
+                            ? `<span style="display: inline-block; width: ${maxS}em; text-align: justify; text-align-last: justify; vertical-align: bottom;">${s2}</span>`
+                            : s2;
+
+                        html += `<p style="margin: 0; line-height: 1.8; text-align: right; padding-right: 1em;">${s1Inner}${mark}</p>`;
+                        html += `<p style="margin: 0; line-height: 1.8; text-align: right; padding-right: 1em;">${s2Inner}${mark}</p>`;
+                    } else {
+                        html += `<p style="margin: 0; line-height: 1.8; text-align: right; padding-right: 1em;">${s1}${mark}</p>`;
+                    }
+
+                    // 差出人と標題の間：改行2つ（空行2行）
+                    html += emptyLine;
+                    html += emptyLine;
+
+                    // 8行目: 標題（左寄せ・両側3文字インデント・上下マージン0）
+                    html += `<div style="text-align: left; padding: 0 3em; margin: 0; font-weight: normal; line-height: 1.8;">${this.header.title}${mark}</div>`;
+
+                    // 9行目: 本文
+                    html += this.renderTextContent(this.bodyText, withBreaks);
+
+                    // 10行目: 「記」（中央揃え・上下マージン0）
+                    html += `<p style="margin: 0; line-height: 1.8; text-align: center; font-weight: normal;">記${mark}</p>`;
+
+                    // 11行目: 記の下
+                    html += this.renderTextContent(this.afterKiText, withBreaks);
+
+                    return html;
+                },
+
+                renderTextContent(rawText, withBreaks = false) {
+                    const mark = withBreaks ? '<span class="text-gray-300 select-none text-xs ml-0.5">↵</span>' : '';
+                    let text = rawText || '';
+
+                    this.headerLinkedTable.columns.forEach(col => {
+                        if (col) {
+                            const val = this.headerLinkedSelected[col] || `【${col}未選択】`;
+                            text = text.replace(new RegExp(`\\{\\{${col}\\}\\}`, 'g'), val);
+                        }
+                    });
+
+                    this.generalLinkedTable.columns.forEach(col => {
+                        if (col) {
+                            const val = this.generalLinkedSelected[col] || `【${col}未選択】`;
+                            text = text.replace(new RegExp(`\\{\\{${col}\\}\\}`, 'g'), val);
+                        }
+                    });
+
+                    this.fields.forEach(f => {
+                        if (f.name) {
+                            const val = this.selectedValues[f.name] || `【${f.name}未選択】`;
+                            text = text.replace(new RegExp(`\\{\\{${f.name}\\}\\}`, 'g'), val);
+                        }
+                    });
+
+                    text = text.replace(/\[center\]([\s\S]*?)\[\/center\]/g, `<div style="text-align: center; width: 100%; margin: 0;">$1${mark}</div>`);
+                    text = text.replace(/\[right\]([\s\S]*?)\[\/right\]/g, `<div style="text-align: right; width: 100%; margin: 0;">$1${mark}</div>`);
+                    text = text.replace(/\[indent-both:(\d+)\]([\s\S]*?)\[\/indent-both\]/g, (match, num, content) => `<div style="padding-left: ${num}em; padding-right: ${num}em; width: 100%; margin: 0;">${content}${mark}</div>`);
+
+                    let lines = text.split('\n');
+                    let processedLines = lines.map(line => {
+                        if (line.trim() === '') return `<p style="margin: 0; line-height: 1.8; min-height: 1.5em;">${mark}<br></p>`;
+                        if (line.trim().startsWith('<div') || line.trim().startsWith('<table')) return line;
+                        return `<p style="margin: 0; line-height: 1.8;">${line}${mark}</p>`;
+                    });
+                    let formatted = processedLines.join('');
+
+                    let tableHtml = '';
+                    if (this.tableRows.length > 0) {
+                        tableHtml = `<table style="width: 100%; border-collapse: collapse; margin: 0; font-size: 12pt; font-family: 'MS Mincho', serif;">`;
+                        this.tableRows.forEach((row) => {
+                            tableHtml += `<tr>`;
+                            row.forEach(cell => {
+                                const style = "border: 1px solid #333; padding: 6px 10px; text-align: left; font-weight: normal;";
+                                let parsed = (cell || '&nbsp;').replace(/\[center\](.*?)\[\/center\]/g, '<div style="text-align: center;">$1</div>').replace(/\[right\](.*?)\[\/right\]/g, '<div style="text-align: right;">$1</div>');
+                                tableHtml += `<td style="${style}">${parsed}</td>`;
+                            });
+                            tableHtml += `</tr>`;
+                        });
+                        tableHtml += `</table>`;
+                    }
+                    formatted = formatted.replace(/\{\{TABLE\}\}/g, tableHtml);
+
+                    return formatted;
+                },
+
+                get rawPlainText() {
+                    let full = '';
+                    full += `${this.header.docPrefix}${this.header.docNumber}号\n`;
+                    full += `${this.header.docDate}\n\n`;
+                    full += `${this.headerLinkedSelected[this.headerLinkedTable.columns[0]] || ''}　様\n`;
+                    
+                    const r2 = (this.headerLinkedSelected[this.headerLinkedTable.columns[1]] || '').trim();
+                    if (r2 !== '') {
+                        full += `${this.header.subRecipientPrefix}${r2}${this.header.subRecipientSuffix}\n`;
+                    }
+                    full += '\n';
+
+                    full += `${this.headerLinkedSelected[this.headerLinkedTable.columns[2]] || ''}\n`;
+
+                    const s2 = (this.headerLinkedSelected[this.headerLinkedTable.columns[3]] || '').trim();
+                    if (s2 !== '') {
+                        full += `${s2}\n`;
+                    }
+
+                    full += `\n\n   ${this.header.title}\n`;
+                    full += `${this.bodyText}\n`;
+                    full += `       記\n`;
+                    full += `${this.afterKiText}`;
+                    return full;
+                },
+
+                // 【Wordファイル（.docx）直接出力：文書番号＆差出人の自動均等割り付け対応】
+                async downloadWordDocx() {
+                    if (typeof window.docx === 'undefined') {
+                        alert('docx.js ライブラリが見つかりません。lib/docx.umd.js が配置されているかご確認ください。');
+                        return;
+                    }
+
+                    const {
+                        Document,
+                        Packer,
+                        Paragraph,
+                        TextRun,
+                        Table,
+                        TableRow,
+                        TableCell,
+                        AlignmentType,
+                        WidthType,
+                        BorderStyle
+                    } = window.docx;
+
+                    const fontSize = this.wordFontSize === '10.5' ? 21 : 24;
+                    const charTwip = this.wordFontSize === '10.5' ? 210 : 240;
+                    const defaultFont = "MS Mincho";
+
+                    const createRun = (text, options = {}) => {
+                        return new TextRun({
+                            text: text || '',
+                            font: { name: defaultFont, eastAsia: defaultFont },
+                            size: fontSize,
+                            ...options
+                        });
+                    };
+
+                    const createParagraph = (options = {}) => {
+                        return new Paragraph({
+                            snapToGrid: false,
+                            spacing: { line: 240, before: 0, after: 0 },
+                            ...options
+                        });
+                    };
+
+                    // ★ 右寄せまたは目標幅に合わせた文字の均等割り付け（<w:fitText>）段落を作成するヘルパー
+                    const createRightOrDistributeParagraph = (text, targetVisualWidth) => {
+                        const selfWidth = this.getVisualWidth(text, true);
+                        if (targetVisualWidth > selfWidth && selfWidth > 0) {
+                            const targetTwip = Math.round(targetVisualWidth * charTwip);
+                            return createParagraph({
+                                children: [createRun(text, { fitText: { width: targetTwip } })],
+                                alignment: AlignmentType.RIGHT,
+                                indent: { right: charTwip }
+                            });
+                        }
+                        return createParagraph({
+                            children: [createRun(text)],
+                            alignment: AlignmentType.RIGHT,
+                            indent: { right: charTwip }
+                        });
+                    };
+
+                    const children = [];
+
+                    // 1行目: 文書番号（日付の幅に合わせて自動均等割り付け）
+                    const docNum = `${this.header.docPrefix}${this.header.docNumber}号`;
+                    const dateVisualWidth = this.getVisualWidth(this.header.docDate, true);
+                    children.push(createRightOrDistributeParagraph(docNum, dateVisualWidth));
+
+                    // 2行目: 文書日付（右寄せ・1字インデント）
+                    children.push(createParagraph({
+                        children: [createRun(this.header.docDate)],
+                        alignment: AlignmentType.RIGHT,
+                        indent: { right: charTwip }
+                    }));
+
+                    // 日付と宛名の間に改行1つ
+                    children.push(createParagraph({ children: [createRun('')] }));
+
+                    // 3行目: 宛名必須（左寄せ・1字インデント・「 様」）
+                    const r1 = this.headerLinkedSelected[this.headerLinkedTable.columns[0]] || '';
+                    children.push(createParagraph({
+                        children: [createRun(`${r1}　様`)],
+                        alignment: AlignmentType.LEFT,
+                        indent: { left: charTwip }
+                    }));
+
+                    // 4行目: 宛名任意（空欄時スキップ）
+                    const r2 = (this.headerLinkedSelected[this.headerLinkedTable.columns[1]] || '').trim();
+                    if (r2 !== '') {
+                        const fullR2 = `${this.header.subRecipientPrefix}${r2}${this.header.subRecipientSuffix}`;
+                        children.push(createParagraph({
+                            children: [createRun(fullR2)],
+                            alignment: AlignmentType.LEFT,
+                            indent: { left: charTwip }
+                        }));
+                    }
+
+                    // 宛名と差出人の間に改行1つ
+                    children.push(createParagraph({ children: [createRun('')] }));
+
+                    // 5行目・6行目: 差出名必須・任意（両方ある場合は長い方の幅に合わせて短い方を均等割り付け）
+                    const s1 = this.headerLinkedSelected[this.headerLinkedTable.columns[2]] || '';
+                    const s2 = (this.headerLinkedSelected[this.headerLinkedTable.columns[3]] || '').trim();
+
+                    if (s2 !== '') {
+                        const maxSenderWidth = Math.max(this.getVisualWidth(s1, true), this.getVisualWidth(s2, true));
+                        children.push(createRightOrDistributeParagraph(s1, maxSenderWidth));
+                        children.push(createRightOrDistributeParagraph(s2, maxSenderWidth));
+                    } else {
+                        children.push(createParagraph({
+                            children: [createRun(s1)],
+                            alignment: AlignmentType.RIGHT,
+                            indent: { right: charTwip }
+                        }));
+                    }
+
+                    // 差出人と標題の間に改行2つ
+                    children.push(createParagraph({ children: [createRun('')] }));
+                    children.push(createParagraph({ children: [createRun('')] }));
+
+                    // 8行目: 標題（左寄せ・両側3文字インデント）
+                    children.push(createParagraph({
+                        children: [createRun(this.header.title)],
+                        alignment: AlignmentType.LEFT,
+                        indent: { left: charTwip * 3, right: charTwip * 3 }
+                    }));
+
+                    // 本文・記の下のテキスト＆表をWord段落へ変換するヘルパー関数
+                    const appendTextAndTablesToDocx = (rawText) => {
+                        let text = rawText || '';
+
+                        this.headerLinkedTable.columns.forEach(col => {
+                            if (col) {
+                                const val = this.headerLinkedSelected[col] || `【${col}未選択】`;
+                                text = text.replace(new RegExp(`\\{\\{${col}\\}\\}`, 'g'), val);
+                            }
+                        });
+                        this.generalLinkedTable.columns.forEach(col => {
+                            if (col) {
+                                const val = this.generalLinkedSelected[col] || `【${col}未選択】`;
+                                text = text.replace(new RegExp(`\\{\\{${col}\\}\\}`, 'g'), val);
+                            }
+                        });
+                        this.fields.forEach(f => {
+                            if (f.name) {
+                                const val = this.selectedValues[f.name] || `【${f.name}未選択】`;
+                                text = text.replace(new RegExp(`\\{\\{${f.name}\\}\\}`, 'g'), val);
+                            }
+                        });
+
+                        const lines = text.split('\n');
+                        for (let line of lines) {
+                            if (line.includes('{{TABLE}}')) {
+                                if (this.tableRows.length > 0) {
+                                    const table = new Table({
+                                        width: { size: 100, type: WidthType.PERCENTAGE },
+                                        rows: this.tableRows.map(row => new TableRow({
+                                            children: row.map(cell => {
+                                                let cellAlign = AlignmentType.LEFT;
+                                                let cText = cell || '';
+                                                if (cText.includes('[center]')) {
+                                                    cellAlign = AlignmentType.CENTER;
+                                                    cText = cText.replace(/\[\/?center\]/g, '');
+                                                } else if (cText.includes('[right]')) {
+                                                    cellAlign = AlignmentType.RIGHT;
+                                                    cText = cText.replace(/\[\/?right\]/g, '');
+                                                }
+
+                                                return new TableCell({
+                                                    children: [createParagraph({
+                                                        children: [createRun(cText)],
+                                                        alignment: cellAlign
+                                                    })],
+                                                    borders: {
+                                                        top: { style: BorderStyle.SINGLE, size: 4, color: "333333" },
+                                                        bottom: { style: BorderStyle.SINGLE, size: 4, color: "333333" },
+                                                        left: { style: BorderStyle.SINGLE, size: 4, color: "333333" },
+                                                        right: { style: BorderStyle.SINGLE, size: 4, color: "333333" },
+                                                    }
+                                                });
+                                            })
+                                        }))
+                                    });
+                                    children.push(table);
+                                }
+                                continue;
+                            }
+
+                            let pAlign = AlignmentType.LEFT;
+                            let pIndent = {};
+                            let cleanText = line;
+
+                            if (cleanText.includes('[center]')) {
+                                pAlign = AlignmentType.CENTER;
+                                cleanText = cleanText.replace(/\[\/?center\]/g, '');
+                            } else if (cleanText.includes('[right]')) {
+                                pAlign = AlignmentType.RIGHT;
+                                cleanText = cleanText.replace(/\[\/?right\]/g, '');
+                            }
+
+                            const indentBothMatch = cleanText.match(/\[indent-both:(\d+)\](.*?)\[\/indent-both\]/);
+                            if (indentBothMatch) {
+                                const num = parseInt(indentBothMatch[1], 10) || 1;
+                                pIndent = { left: charTwip * num, right: charTwip * num };
+                                cleanText = cleanText.replace(/\[indent-both:\d+\](.*?)\[\/indent-both\]/g, '$1');
+                            }
+
+                            children.push(createParagraph({
+                                children: [createRun(cleanText)],
+                                alignment: pAlign,
+                                indent: pIndent
+                            }));
+                        }
+                    };
+
+                    // 9行目: 本文
+                    appendTextAndTablesToDocx(this.bodyText);
+
+                    // 10行目: 「記」（中央揃え）
+                    children.push(createParagraph({
+                        children: [createRun('記')],
+                        alignment: AlignmentType.CENTER
+                    }));
+
+                    // 11行目: 記の下
+                    appendTextAndTablesToDocx(this.afterKiText);
+
+                    // Documentの構築
+                    const doc = new Document({
+                        styles: {
+                            default: {
+                                document: {
+                                    run: {
+                                        font: { name: defaultFont, eastAsia: defaultFont },
+                                        size: fontSize
+                                    },
+                                    paragraph: {
+                                        snapToGrid: false,
+                                        spacing: { line: 240, before: 0, after: 0 }
+                                    }
+                                }
+                            }
+                        },
+                        sections: [{
+                            properties: {
+                                page: {
+                                    size: { width: 11906, height: 16838 },
+                                    margin: {
+                                        top: 1985,
+                                        bottom: 1701,
+                                        left: 1701,
+                                        right: 1701
+                                    }
+                                }
+                            },
+                            children: children
+                        }]
+                    });
+
+                    const safeTitle = (this.header.title || '文書').replace(/[\\/:*?"<>|]/g, '_').slice(0, 30);
+                    const safeDate = (this.header.docDate || '').replace(/[\\/:*?"<>|]/g, '_');
+                    const filename = `添書_${safeTitle}_${safeDate}.docx`;
+
+                    Packer.toBlob(doc).then(blob => {
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = filename;
+                        document.body.appendChild(a);
+                        a.click();
+                        document.body.removeChild(a);
+                        URL.revokeObjectURL(url);
+                    }).catch(err => {
+                        console.error('Word出力エラー:', err);
+                        alert('Word文書の生成に失敗しました。');
+                    });
+                },
+
+                // 統合ヘッダーマスタの列・行操作
+                addHeaderLinkedColumn() {
+                    const newColName = '列' + (this.headerLinkedTable.columns.length + 1);
+                    this.headerLinkedTable.columns.push(newColName);
+                    this.headerLinkedTable.rows.forEach(r => r.push(''));
+                    this.updateHeaderLinkedDefaults(0);
+                },
+                addHeaderLinkedRow() {
+                    const colCount = this.headerLinkedTable.columns.length;
+                    this.headerLinkedTable.rows.push(Array(colCount).fill(''));
+                    this.updateHeaderLinkedDefaults(0);
+                },
+                removeHeaderLinkedRow(index) {
+                    if (this.headerLinkedTable.rows.length > 1) {
+                        this.headerLinkedTable.rows.splice(index, 1);
+                        this.updateHeaderLinkedDefaults(0);
+                    }
+                },
+
+                // 汎用連動テーブルの列・行操作
+                addGeneralColumn() {
+                    const newColName = '項目' + (this.generalLinkedTable.columns.length + 1);
+                    this.generalLinkedTable.columns.push(newColName);
+                    this.generalLinkedTable.rows.forEach(r => r.push(''));
+                    this.updateGeneralLinkedDefaults(0);
+                },
+                addGeneralRow() {
+                    const colCount = this.generalLinkedTable.columns.length;
+                    this.generalLinkedTable.rows.push(Array(colCount).fill(''));
+                    this.updateGeneralLinkedDefaults(0);
+                },
+                removeGeneralRow(index) {
+                    if (this.generalLinkedTable.rows.length > 1) {
+                        this.generalLinkedTable.rows.splice(index, 1);
+                        this.updateGeneralLinkedDefaults(0);
+                    }
+                },
+
+                wrapTag(tag, targetId) {
+                    const textarea = document.getElementById(targetId);
+                    const start = textarea.selectionStart;
+                    const end = textarea.selectionEnd;
+                    const text = textarea.value;
+                    const selected = text.substring(start, end);
+                    let tagName = tag === 'indent-both' ? 'indent-both:1' : tag;
+                    const replacement = `[${tagName}]${selected || 'テキスト'}[/${tag}]`;
+                    
+                    textarea.value = text.substring(0, start) + replacement + text.substring(end);
+                    textarea.selectionStart = start;
+                    textarea.selectionEnd = start + replacement.length;
+                    textarea.dispatchEvent(new Event('input'));
+                    textarea.focus();
+                },
+
+                unwrapTag(targetId) {
+                    const textarea = document.getElementById(targetId);
+                    const start = textarea.selectionStart;
+                    const end = textarea.selectionEnd;
+                    const text = textarea.value;
+                    const selected = text.substring(start, end);
+                    const cleaned = selected.replace(/^\[[a-z-]+(?::\d+)?\]([\s\S]*?)\[\/[a-z-]+\]$/, '$1');
+
+                    if (cleaned === selected) {
+                        alert('解除したいタグで囲まれたテキストを選択してください。');
+                        return;
+                    }
+                    textarea.value = text.substring(0, start) + cleaned + text.substring(end);
+                    textarea.selectionStart = start;
+                    textarea.selectionEnd = start + cleaned.length;
+                    textarea.dispatchEvent(new Event('input'));
+                    textarea.focus();
+                },
+
+                insertTag(tag, targetId) {
+                    const textarea = document.getElementById(targetId);
+                    const start = textarea.selectionStart;
+                    const end = textarea.selectionEnd;
+                    const text = textarea.value;
+                    textarea.value = text.substring(0, start) + tag + text.substring(end);
+                    textarea.selectionStart = textarea.selectionEnd = start + tag.length;
+                    textarea.dispatchEvent(new Event('input'));
+                    textarea.focus();
+                },
+
+                addField() {
+                    this.fields.push({ name: 'newField', options: '選択肢1, 選択肢2' });
+                },
+                removeField(index) {
+                    this.fields.splice(index, 1);
+                },
+
+                addRow() {
+                    const colCount = this.tableRows[0] ? this.tableRows[0].length : 2;
+                    this.tableRows.push(Array(colCount).fill(''));
+                },
+                removeRow(index) {
+                    if (this.tableRows.length > 1) {
+                        this.tableRows.splice(index, 1);
+                    }
+                },
+                addColumn() {
+                    this.tableRows.forEach(row => row.push(''));
+                },
+
+                exportJSON() {
+                    const data = {
+                        header: this.header,
+                        headerLinkedTable: this.headerLinkedTable,
+                        headerLinkedSelected: this.headerLinkedSelected,
+                        generalLinkedTable: this.generalLinkedTable,
+                        generalLinkedSelected: this.generalLinkedSelected,
+                        bodyText: this.bodyText,
+                        afterKiText: this.afterKiText,
+                        fields: this.fields,
+                        selectedValues: this.selectedValues,
+                        tableRows: this.tableRows
+                    };
+                    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = 'tansho_setting.json';
+                    a.click();
+                    URL.revokeObjectURL(url);
+                },
+
+                importJSON(event) {
+                    const input = event.target;
+                    let file = input.files[0];
+                    if (!file) return;
+                    let reader = new FileReader();
+                    reader.onload = (e) => {
+                        try {
+                            let data = JSON.parse(e.target.result);
+                            if (!confirm(`「${file.name}」を読み込みますか？\n現在の入力内容はすべて上書き（クリア）されます。`)) {
+                                return;
+                            }
+                            this.header = data.header || this.header;
+                            this.headerLinkedTable = data.headerLinkedTable || this.headerLinkedTable;
+                            this.headerLinkedSelected = data.headerLinkedSelected || this.headerLinkedSelected;
+                            this.generalLinkedTable = data.generalLinkedTable || this.generalLinkedTable;
+                            this.generalLinkedSelected = data.generalLinkedSelected || this.generalLinkedSelected;
+                            this.bodyText = data.bodyText || '';
+                            this.afterKiText = data.afterKiText || '';
+                            this.fields = data.fields || [];
+                            this.selectedValues = data.selectedValues || {};
+                            this.tableRows = data.tableRows || [[]];
+                            this.updateHeaderLinkedDefaults(0, true);
+                            this.updateGeneralLinkedDefaults(0, true);
+                        } catch (err) {
+                            alert('JSONファイルの読み込みに失敗しました。');
+                        } finally {
+                            input.value = '';
+                        }
+                    };
+                    reader.onerror = () => {
+                        alert('ファイルの読み込みに失敗しました。');
+                        input.value = '';
+                    };
+                    reader.readAsText(file);
+                },
+
+                // クリップボードへのHTML/テキストコピー（↵記号を除外したクリーンなHTMLを送信）
+                copyToWord() {
+                    const cleanHtml = this.buildHtmlContent(false);
+                    const htmlContent = `<div style="font-family: 'MS Mincho', serif; font-size: 12pt; line-height: 1.8;">${cleanHtml}</div>`;
+                    const textContent = this.rawPlainText;
+
+                    const blobHtml = new Blob([htmlContent], { type: 'text/html' });
+                    const blobText = new Blob([textContent], { type: 'text/plain' });
+
+                    navigator.clipboard.write([
+                        new ClipboardItem({
+                            'text/html': blobHtml,
+                            'text/plain': blobText
+                        })
+                    ]).then(() => {
+                        alert('公文形式でWord用にコピーしました！');
+                    }).catch(err => {
+                        console.error('コピー失敗:', err);
+                        alert('コピーに失敗しました。');
+                    });
+                }
+            }
+        }
+    </script>
+</body>
+</html>
